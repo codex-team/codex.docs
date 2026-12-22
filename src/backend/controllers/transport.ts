@@ -1,7 +1,7 @@
-import fetch from 'node-fetch';
 import nodePath from 'path';
 import File, { FileData } from '../models/file.js';
 import { uploadsDriver } from '../uploads/index.js';
+import { safeFetch } from '../utils/safeHttpFetch.js';
 
 /**
  * Represents file data from multer
@@ -57,7 +57,7 @@ class Transport {
    * @returns {Promise<FileData>}
    */
   public static async fetch(url: string): Promise<FileData> {
-    const fetchedFile = await fetch(url);
+    const fetchedFile = await safeFetch(url);
     const buffer = Buffer.from(await fetchedFile.arrayBuffer());
     const fetchedContentType = fetchedFile.headers.get('content-type');
     const fetchedMimeType = fetchedContentType ? fetchedContentType : undefined;

@@ -1,5 +1,6 @@
 import express, { Request, Response } from 'express';
 import ogs from 'open-graph-scraper';
+import { safeFetch, UnsafeUrlError } from '../../utils/safeHttpFetch.js';
 
 const router = express.Router();
 
@@ -28,7 +29,14 @@ router.get('/fetchUrl', async (req: Request, res: Response) => {
   }
 
   try {
-    const linkData = (await ogs({ url: req.query.url })).result;
+    const fetchedPage = await safeFetch(req.query.url);
+    const html = await fetchedPage.text();
+
+    /**
+     * open-graph-scraper typings require `url`, but the runtime accepts `html` alone
+     */
+    const scrapeResult = await ogs({ html } as Parameters<typeof ogs>[0]);
+    const linkData = scrapeResult.result;
 
     if (!linkData.success) {
       res.status(400).json(response);
@@ -58,6 +66,12 @@ router.get('/fetchUrl', async (req: Request, res: Response) => {
 
     res.status(200).json(response);
   } catch (e) {
+    if (e instanceof UnsafeUrlError) {
+      res.status(400).json(response);
+
+      return;
+    }
+
     console.log(e);
     res.status(500).json(response);
   }

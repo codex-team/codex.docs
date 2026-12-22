@@ -4,6 +4,7 @@ import Transport from '../../controllers/transport.js';
 import appConfig from '../../utils/appConfig.js';
 import { FileData } from '../../models/file.js';
 import { uploadsDriver } from '../../uploads/index.js';
+import { UnsafeUrlError } from '../../utils/safeHttpFetch.js';
 
 const router = Router();
 
@@ -164,6 +165,15 @@ router.post('/transport/fetch', multer().none(), async (req: Request, res: Respo
       message: '',
     });
   } catch (e) {
+    if (e instanceof UnsafeUrlError) {
+      res.status(400).json({
+        success: 0,
+        message: e.message,
+      });
+
+      return;
+    }
+
     console.log(e);
     res.status(500).json({
       success: 0,
