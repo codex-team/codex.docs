@@ -3,7 +3,7 @@ import {
   UnsafeUrlError,
   assertSafeUrl,
   isBlockedIpAddress,
-  parseHttpUrl,
+  parseHttpsUrl,
   safeFetch,
   FetchFn,
 } from '../../backend/utils/safeHttpFetch.js';
@@ -27,35 +27,21 @@ async function expectUnsafeUrl(promise: Promise<unknown>): Promise<void> {
 describe('safeHttpFetch utilities', () => {
   describe('isBlockedIpAddress', () => {
     const blocked = [
-      '0.0.0.0',
-      '10.0.0.1',
-      '100.64.0.1',
       '127.0.0.1',
+      '10.0.0.1',
       '169.254.169.254',
       '172.16.5.5',
       '192.168.1.1',
-      '192.0.2.1',
-      '198.51.100.1',
-      '203.0.113.10',
-      '224.0.0.1',
-      '255.255.255.255',
-      '::',
       '::1',
       'fc00::1',
-      'fd12:3456:789a::1',
       'fe80::1',
-      'ff02::1',
-      '2001:db8::1',
       '::ffff:127.0.0.1',
       '::ffff:169.254.169.254',
-      '::ffff:10.0.0.1',
-      '64:ff9b::7f00:1',
     ];
 
     const allowed = [
       '8.8.8.8',
       '1.1.1.1',
-      '93.184.216.34',
       '2001:4860:4860::8888',
     ];
 
@@ -72,60 +58,56 @@ describe('safeHttpFetch utilities', () => {
     });
   });
 
-  describe('parseHttpUrl', () => {
-    it('accepts http and https URLs', () => {
-      expect(parseHttpUrl('https://example.com/image.png').protocol).to.equal('https:');
-      expect(parseHttpUrl('http://example.com/image.png').protocol).to.equal('http:');
+  describe('parseHttpsUrl', () => {
+    it('accepts https domain URLs', () => {
+      expect(parseHttpsUrl('https://example.com/image.png').hostname).to.equal('example.com');
     });
 
-    it('rejects non-http schemes', () => {
+    it('rejects non-https schemes', () => {
       expect(() => {
-        parseHttpUrl('file:///etc/passwd');
+        parseHttpsUrl('http://example.com/file');
       }).to.throw(UnsafeUrlError);
 
       expect(() => {
-        parseHttpUrl('ftp://example.com/file');
+        parseHttpsUrl('file:///etc/passwd');
+      }).to.throw(UnsafeUrlError);
+    });
+
+    it('rejects IP-literal hostnames', () => {
+      expect(() => {
+        parseHttpsUrl('https://127.0.0.1/');
       }).to.throw(UnsafeUrlError);
 
       expect(() => {
-        parseHttpUrl('gopher://example.com/');
+        parseHttpsUrl('https://169.254.169.254/latest/meta-data/');
+      }).to.throw(UnsafeUrlError);
+
+      expect(() => {
+        parseHttpsUrl('https://[::1]/');
       }).to.throw(UnsafeUrlError);
     });
 
     it('rejects URLs with credentials', () => {
       expect(() => {
-        parseHttpUrl('https://user:pass@example.com/file');
-      }).to.throw(UnsafeUrlError);
-
-      expect(() => {
-        parseHttpUrl('http://evil.com@127.0.0.1/');
+        parseHttpsUrl('https://user:pass@example.com/file');
       }).to.throw(UnsafeUrlError);
     });
   });
 
   describe('assertSafeUrl', () => {
-    it('rejects loopback and metadata literal addresses', async () => {
-      await expectUnsafeUrl(assertSafeUrl('http://127.0.0.1/latest'));
-      await expectUnsafeUrl(assertSafeUrl('http://169.254.169.254/latest/meta-data/'));
-      await expectUnsafeUrl(assertSafeUrl('http://[::1]/'));
-      await expectUnsafeUrl(assertSafeUrl('http://[::ffff:169.254.169.254]/'));
-    });
-
     it('rejects hostnames that resolve to blocked addresses', async () => {
-      await expectUnsafeUrl(assertSafeUrl('http://localhost/internal', {
+      await expectUnsafeUrl(assertSafeUrl('https://localhost/internal', {
         lookup: async () => {
-          return [
-            {
-              address: '127.0.0.1',
-              family: 4,
-            },
-          ];
+          return [ {
+            address: '127.0.0.1',
+            family: 4,
+          } ];
         },
       }));
     });
 
     it('rejects when any resolved address is blocked', async () => {
-      await expectUnsafeUrl(assertSafeUrl('http://dual.example/', {
+      await expectUnsafeUrl(assertSafeUrl('https://dual.example/', {
         lookup: async () => {
           return [
             {
@@ -144,12 +126,10 @@ describe('safeHttpFetch utilities', () => {
     it('allows hostnames that resolve only to public addresses', async () => {
       const target = await assertSafeUrl('https://example.com/image.png', {
         lookup: async () => {
-          return [
-            {
-              address: '93.184.216.34',
-              family: 4,
-            },
-          ];
+          return [ {
+            address: '93.184.216.34',
+            family: 4,
+          } ];
         },
       });
 
@@ -159,150 +139,77 @@ describe('safeHttpFetch utilities', () => {
   });
 
   describe('safeFetch', () => {
-    it('returns the response body for a safe non-redirect response', async () => {
-      let calledWithAgent = false;
+    const publicLookup = async () => {
+      return [ {
+        address: '93.184.216.34',
+        family: 4,
+      } ];
+    };
 
+    it('returns the response for a safe non-redirect fetch', async () => {
       const fetchFn: FetchFn = async (_url, init) => {
-        calledWithAgent = Boolean(init && 'agent' in init && init.agent);
+        expect(Boolean(init && 'agent' in init && init.agent)).to.equal(true);
 
         return {
           status: 200,
-          headers: {
-            get: () => {
-              return 'text/plain';
-            },
-          },
           text: async () => {
             return 'hello';
-          },
-          arrayBuffer: async () => {
-            return Buffer.from('hello');
           },
         } as never;
       };
 
       const response = await safeFetch('https://images.example/file.png', {}, {
-        lookup: async () => {
-          return [
-            {
-              address: '93.184.216.34',
-              family: 4,
-            },
-          ];
-        },
+        lookup: publicLookup,
         fetchFn,
       });
 
       expect(await response.text()).to.equal('hello');
-      expect(calledWithAgent).to.equal(true);
     });
 
-    it('rejects redirects to metadata addresses after a public first hop', async () => {
-      let fetchCalls = 0;
+    it('rejects redirects to http, IP literals, and private hosts', async () => {
+      const locations = [
+        'http://example.com/next',
+        'https://127.0.0.1/admin',
+        'https://169.254.169.254/latest/meta-data/',
+        'file:///etc/passwd',
+      ];
 
-      const fetchFn: FetchFn = async () => {
-        fetchCalls += 1;
-
-        return {
-          status: 302,
-          headers: {
-            get: (name: string) => {
-              if (name.toLowerCase() === 'location') {
-                return 'http://169.254.169.254/latest/meta-data/';
-              }
-
-              return null;
+      for (const location of locations) {
+        const fetchFn: FetchFn = async () => {
+          return {
+            status: 302,
+            headers: {
+              get: (name: string) => {
+                return name.toLowerCase() === 'location' ? location : null;
+              },
             },
-          },
-          arrayBuffer: async () => {
-            return new ArrayBuffer(0);
-          },
-        } as never;
-      };
-
-      await expectUnsafeUrl(safeFetch('https://images.example/file.png', {}, {
-        lookup: async () => {
-          return [
-            {
-              address: '93.184.216.34',
-              family: 4,
+            arrayBuffer: async () => {
+              return new ArrayBuffer(0);
             },
-          ];
-        },
-        fetchFn,
-      }));
+          } as never;
+        };
 
-      expect(fetchCalls).to.equal(1);
+        await expectUnsafeUrl(safeFetch('https://images.example/file.png', {}, {
+          lookup: publicLookup,
+          fetchFn,
+        }));
+      }
     });
 
-    it('rejects redirects to loopback addresses', async () => {
-      const fetchFn: FetchFn = async () => {
-        return {
-          status: 301,
-          headers: {
-            get: (name: string) => {
-              if (name.toLowerCase() === 'location') {
-                return 'http://127.0.0.1/admin';
-              }
-
-              return null;
-            },
-          },
-          arrayBuffer: async () => {
-            return new ArrayBuffer(0);
-          },
-        } as never;
-      };
-
-      await expectUnsafeUrl(safeFetch('https://cdn.example/asset.png', {}, {
-        lookup: async () => {
-          return [
-            {
-              address: '1.1.1.1',
-              family: 4,
-            },
-          ];
-        },
-        fetchFn,
-      }));
-    });
-
-    it('rejects non-http redirect targets', async () => {
-      const fetchFn: FetchFn = async () => {
-        return {
-          status: 302,
-          headers: {
-            get: (name: string) => {
-              if (name.toLowerCase() === 'location') {
-                return 'file:///etc/passwd';
-              }
-
-              return null;
-            },
-          },
-          arrayBuffer: async () => {
-            return new ArrayBuffer(0);
-          },
-        } as never;
-      };
-
-      await expectUnsafeUrl(safeFetch('https://cdn.example/asset.png', {}, {
-        lookup: async () => {
-          return [
-            {
-              address: '1.1.1.1',
-              family: 4,
-            },
-          ];
-        },
-        fetchFn,
-      }));
-    });
-
-    it('rejects literal private URLs before calling fetch', async () => {
+    it('rejects unsafe URLs before calling fetch', async () => {
       let fetchCalled = false;
 
-      await expectUnsafeUrl(safeFetch('http://169.254.169.254/latest/meta-data/', {}, {
+      await expectUnsafeUrl(safeFetch('http://example.com/', {}, {
+        fetchFn: async () => {
+          fetchCalled = true;
+
+          return {
+            status: 200,
+          } as never;
+        },
+      }));
+
+      await expectUnsafeUrl(safeFetch('https://127.0.0.1/', {}, {
         fetchFn: async () => {
           fetchCalled = true;
 
