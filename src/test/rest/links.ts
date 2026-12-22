@@ -23,4 +23,25 @@ describe('Links REST: ', () => {
     expect(res).to.have.status(400);
     expect(res.body).to.deep.equal({ success: 0 });
   });
+
+  it('Responds 400 for loopback SSRF targets', async () => {
+    const res = await chai.request(app).get('/api/fetchUrl?url=http://127.0.0.1/');
+
+    expect(res).to.have.status(400);
+    expect(res.body).to.deep.equal({ success: 0 });
+  });
+
+  it('Responds 400 for cloud metadata SSRF targets', async () => {
+    const res = await chai.request(app).get('/api/fetchUrl?url=http://169.254.169.254/latest/meta-data/');
+
+    expect(res).to.have.status(400);
+    expect(res.body).to.deep.equal({ success: 0 });
+  });
+
+  it('Responds 400 for non-http schemes', async () => {
+    const res = await chai.request(app).get('/api/fetchUrl?url=file:///etc/passwd');
+
+    expect(res).to.have.status(400);
+    expect(res.body).to.deep.equal({ success: 0 });
+  });
 });
