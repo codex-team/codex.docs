@@ -85,6 +85,41 @@ function normalizeHostname(hostname: string): string {
 }
 
 /**
+ * IANA IPv4 special-purpose ranges that must not be contacted
+ *
+ * @see https://www.iana.org/assignments/iana-ipv4-special-registry
+ */
+const BLOCKED_IPV4_CIDRS: Array<[string, number]> = [
+  ['0.0.0.0', 8],
+  ['10.0.0.0', 8],
+  ['100.64.0.0', 10],
+  ['127.0.0.0', 8],
+  ['169.254.0.0', 16],
+  ['172.16.0.0', 12],
+  ['192.0.0.0', 24],
+  ['192.0.2.0', 24],
+  ['192.88.99.0', 24],
+  ['192.168.0.0', 16],
+  ['198.18.0.0', 15],
+  ['198.51.100.0', 24],
+  ['203.0.113.0', 24],
+  ['224.0.0.0', 4],
+  ['240.0.0.0', 4],
+];
+
+/**
+ * IANA special-purpose prefixes inside global unicast 2000::/3
+ *
+ * @see https://www.iana.org/assignments/iana-ipv6-special-registry
+ */
+const BLOCKED_IPV6_CIDRS_IN_GLOBAL_UNICAST: Array<[string, number]> = [
+  ['2001::', 23],
+  ['2001:db8::', 32],
+  ['2002::', 16],
+  ['3fff::', 20],
+];
+
+/**
  * Convert an IPv4 address string to a 32-bit unsigned integer
  *
  * @param ip - IPv4 address
@@ -96,28 +131,27 @@ function ipv4ToInt(ip: string): number {
 }
 
 /**
- * Returns true when an IPv4 address is private, loopback, link-local, or reserved
+ * Check whether an IPv4 address falls inside a CIDR prefix
+ *
+ * @param ip - IPv4 address
+ * @param network - network address
+ * @param prefixLength - prefix length in bits
+ */
+function ipv4InCidr(ip: string, network: string, prefixLength: number): boolean {
+  const mask = prefixLength === 0 ? 0 : (0xffffffff << (32 - prefixLength)) >>> 0;
+
+  return (ipv4ToInt(ip) & mask) === (ipv4ToInt(network) & mask);
+}
+
+/**
+ * Returns true when an IPv4 address is from an IANA special-purpose / non-global range
  *
  * @param ip - IPv4 address
  */
 function isBlockedIpv4(ip: string): boolean {
-  const value = ipv4ToInt(ip);
-
-  return (
-    value <= ipv4ToInt('0.255.255.255') ||
-    (value >= ipv4ToInt('10.0.0.0') && value <= ipv4ToInt('10.255.255.255')) ||
-    (value >= ipv4ToInt('100.64.0.0') && value <= ipv4ToInt('100.127.255.255')) ||
-    (value >= ipv4ToInt('127.0.0.0') && value <= ipv4ToInt('127.255.255.255')) ||
-    (value >= ipv4ToInt('169.254.0.0') && value <= ipv4ToInt('169.254.255.255')) ||
-    (value >= ipv4ToInt('172.16.0.0') && value <= ipv4ToInt('172.31.255.255')) ||
-    (value >= ipv4ToInt('192.0.0.0') && value <= ipv4ToInt('192.0.0.255')) ||
-    (value >= ipv4ToInt('192.0.2.0') && value <= ipv4ToInt('192.0.2.255')) ||
-    (value >= ipv4ToInt('192.168.0.0') && value <= ipv4ToInt('192.168.255.255')) ||
-    (value >= ipv4ToInt('198.18.0.0') && value <= ipv4ToInt('198.19.255.255')) ||
-    (value >= ipv4ToInt('198.51.100.0') && value <= ipv4ToInt('198.51.100.255')) ||
-    (value >= ipv4ToInt('203.0.113.0') && value <= ipv4ToInt('203.0.113.255')) ||
-    value >= ipv4ToInt('224.0.0.0')
-  );
+  return BLOCKED_IPV4_CIDRS.some(([network, prefixLength]) => {
+    return ipv4InCidr(ip, network, prefixLength);
+  });
 }
 
 /**
@@ -142,47 +176,57 @@ function expandIpv6(ip: string): number[] {
 }
 
 /**
- * Returns true when an IPv6 address is private, loopback, link-local, mapped-private, or reserved
+ * Convert expanded IPv6 hextets to a 128-bit integer
+ *
+ * @param hextets - eight hextets
+ */
+function ipv6ToBigInt(hextets: number[]): bigint {
+  return hextets.reduce((value, hextet) => {
+    return (value << 16n) + BigInt(hextet);
+  }, 0n);
+}
+
+/**
+ * Check whether an IPv6 address falls inside a CIDR prefix
+ *
+ * @param address - address as bigint
+ * @param network - network prefix string
+ * @param prefixLength - prefix length in bits
+ */
+function ipv6InCidr(address: bigint, network: string, prefixLength: number): boolean {
+  const networkValue = ipv6ToBigInt(expandIpv6(network));
+  const shift = BigInt(128 - prefixLength);
+  const mask = prefixLength === 0 ? 0n : (((1n << BigInt(prefixLength)) - 1n) << shift);
+
+  return (address & mask) === (networkValue & mask);
+}
+
+/**
+ * Returns true unless the address is globally routable unicast in 2000::/3
+ * excluding IANA special-purpose ranges inside that space
  *
  * @param ip - IPv6 address
  */
 function isBlockedIpv6(ip: string): boolean {
   const normalized = normalizeHostname(ip).toLowerCase();
-  const dottedSuffix = /:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(normalized);
-
-  if (dottedSuffix && net.isIPv4(dottedSuffix[1])) {
-    return isBlockedIpv4(dottedSuffix[1]);
-  }
-
-  const hextets = expandIpv6(normalized);
-  const mappedIpv4 = [
-    (hextets[6] >> 8) & 0xff,
-    hextets[6] & 0xff,
-    (hextets[7] >> 8) & 0xff,
-    hextets[7] & 0xff,
-  ].join('.');
 
   /**
-   * IPv4-mapped (::ffff:0:0/96) and NAT64 (64:ff9b::/96)
+   * Textual IPv4-mapped forms are outside 2000::/3 after expansion would fail;
+   * reject dotted-quad suffixes up front.
    */
-  const isMapped = hextets[0] === 0 && hextets[1] === 0 && hextets[2] === 0 &&
-    hextets[3] === 0 && hextets[4] === 0 && hextets[5] === 0xffff;
-  const isNat64 = hextets[0] === 0x64 && hextets[1] === 0xff9b &&
-    hextets[2] === 0 && hextets[3] === 0 && hextets[4] === 0 && hextets[5] === 0;
-
-  if (isMapped || isNat64) {
-    return isBlockedIpv4(mappedIpv4);
+  if (/:(\d{1,3}(?:\.\d{1,3}){3})$/.test(normalized)) {
+    return true;
   }
 
-  return (
-    hextets.every((part) => part === 0) ||
-    (hextets[0] === 0 && hextets[1] === 0 && hextets[2] === 0 && hextets[3] === 0 &&
-      hextets[4] === 0 && hextets[5] === 0 && hextets[6] === 0 && hextets[7] === 1) ||
-    (hextets[0] & 0xfe00) === 0xfc00 ||
-    (hextets[0] & 0xffc0) === 0xfe80 ||
-    (hextets[0] & 0xff00) === 0xff00 ||
-    (hextets[0] === 0x2001 && hextets[1] === 0xdb8)
-  );
+  const address = ipv6ToBigInt(expandIpv6(normalized));
+
+  if (!ipv6InCidr(address, '2000::', 3)) {
+    return true;
+  }
+
+  return BLOCKED_IPV6_CIDRS_IN_GLOBAL_UNICAST.some(([network, prefixLength]) => {
+    return ipv6InCidr(address, network, prefixLength);
+  });
 }
 
 /**
