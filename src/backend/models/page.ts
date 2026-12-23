@@ -1,4 +1,5 @@
 import urlify from '../utils/urlify.js';
+import isReservedUri from '../utils/reservedUris.js';
 import database, {isEqualIds} from '../database/index.js';
 import { EntityId } from '../database/types.js';
 
@@ -230,6 +231,14 @@ class Page {
 
     if (uri) {
       let pageWithSameUri = await Page.getByUri(uri);
+
+      /**
+       * Uri reserved by the application is treated as an occupied one
+       */
+      if (isReservedUri(uri)) {
+        pageWithSameUriCount++;
+        pageWithSameUri = await Page.getByUri(uri + `-${pageWithSameUriCount}`);
+      }
 
       while (pageWithSameUri._id && !isEqualIds(pageWithSameUri._id, this._id)) {
         pageWithSameUriCount++;
